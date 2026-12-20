@@ -1,0 +1,68 @@
+name: facts
+run-name: facts ${{ inputs.start }}-${{ inputs.end }} nodes ${{ inputs.nodes1 }}/${{ inputs.nodes2 }}
+on:
+  workflow_dispatch:
+    inputs:
+      start: {description: First game number, default: '1'}
+      end: {description: Last game number, default: '20'}
+      shards: {description: Parallel jobs (max 20), default: '5'}
+      nodes1: {description: Pass 1 nodes, default: '150000'}
+      nodes2: {description: Pass 2 nodes, default: '500000'}
+permissions:
+  contents: read
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      ranges: ${{ steps.r.outputs.ranges }}
+    steps:
+      - id: r
+        env:
+          START: ${{ inputs.start }}
+          END: ${{ inputs.end }}
+          SHARDS: ${{ inputs.shards }}
+        run: |
+          python3 -c '
+          import os, json
+          a, b, n = int(os.environ["START"]), int(os.environ["END"]), int(os.environ["SHARDS"])
+          size = -(-(b - a + 1) // n)
+          r = [f"{s} {min(s + size - 1, b)}" for s in range(a, b + 1, size)]
+          print("ranges=" + json.dumps(r))' >> "$GITHUB_OUTPUT"
+  facts:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix:
+        range: ${{ fromJSON(needs.plan.outputs.ranges) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - run: pip install chess
+      - name: Get Stockfish and opening names
+        run: |
+          curl -sSL https://github.com/official-stockfish/Stockfish/releases/download/sf_19/stockfish-linux-x86-64-universal.tar.gz | tar xz -C "$RUNNER_TEMP"
+          echo "STOCKFISH=$(find "$RUNNER_TEMP" -type f -name 'stockfish*' -perm -u+x | head -1)" >> "$GITHUB_ENV"
+          git clone --depth 1 https://github.com/lichess-org/chess-openings
+      - name: Analyse
+        env:
+          RANGE: ${{ matrix.range }}
+          NODES1: ${{ inputs.nodes1 }}
+          NODES2: ${{ inputs.nodes2 }}
+        run: |
+          python facts.py $RANGE
+          if [ -s failed.txt ]; then cat failed.txt; fi
+      - name: Name artifact
+        if: always()
+        run: echo "PART=$(echo '${{ matrix.range }}' | tr ' ' '-')" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: facts-${{ env.PART }}
+          path: |
+            facts/
+            failed.txt
+          if-no-files-found: warn
